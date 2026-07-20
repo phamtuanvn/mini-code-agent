@@ -1,0 +1,243 @@
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from typing import Any, Dict, List
+
+from mini_code_agent.llm_client import OllamaClient
+from mini_code_agent.tools import AgentTools
+
+
+JSON_ACTIONS = {"list_files", "read_file", "write_file", "run_command", "final"}
+
+REPL_HELP = """
+Commands:
+  /help     Show this help
+  /files    List project files
+  /clear    Reset conversation history
+  /exit     Quit (also: exit, quit, Ctrl+C)
+
+Anything else is sent to the agent as a task.
+"""
+
+
+@dataclass(frozen=True)
+class AgentConfig:
+    max_steps: int = 25
+    temperature: float = 0.2
+    auto_approve: bool = True
+    verbose: bool = True
+
+
+def _extract_json(s: str) -> Dict[str, Any]:
+    text = s.strip()
+
+    if "```" in text:
+        for part in text.split("```"):
+            p_strip = part.strip()
+            if p_strip.startswith("{") and p_strip.endswith("}"):
+                text = p_strip
+                break
+
+    start = text.find("{")
+    end = text.rfind("}")
+    if start == -1 or end == -1 or end <= start:
+        raise ValueError("Could not locate JSON object in output.")
+
+    return json.loads(text[start : end + 1])
+
+
+class MiniCodeAgent:
+    def __init__(self, llm: OllamaClient, tools: AgentTools, config: AgentConfig | None = None):
+        self.llm = llm
+        self.tools = tools
+        self.config = config or AgentConfig()
+        self.messages: List[Dict[str, str]] = []
+
+        self.system_prompt = (
+            "You are a local coding agent for a small Python codebase (<10 files).\n"
+            "Respond with ONE JSON object per turn. Valid actions:\n\n"
+            '1) {"action":"list_files"}\n'
+            '2) {"action":"read_file","path":"relative/path.py"}\n'
+            '3) {"action":"write_file","path":"relative/path.py","content":"FULL FILE CONTENT"}\n'
+            '4) {"action":"run_command","command":"python3 -m pytest -q"}\n'
+            '5) {"action":"final","message":"summary of what you did"}\n\n'
+            "Workflow:\n"
+            "- list_files -> read relevant files -> write_file -> run_command to verify\n"
+            "- If run_command fails, read files again, fix, write, and re-run\n"
+            "- Only call final when the task is done or you cannot proceed\n\n"
+            "Rules:\n"
+            "- Output valid JSON ONLY (no markdown, no extra text)\n"
+            "- write_file must contain the COMPLETE new file content\n"
+            "- run_command runs in the project root; use python3, pytest, ruff, etc.\n"
+            "- Prefer small, focused commands (e.g. python3 main.py, python3 -m pytest -q)\n"
+        )
+
+    def _log(self, msg: str) -> None:
+        if self.config.verbose:
+            print(msg)
+
+    def _reject(self, content: str) -> None:
+        self.messages.append({"role": "user", "content": content})
+
+    def reset(self) -> None:
+        self.messages = [{"role": "system", "content": self.system_prompt}]
+
+    def _task_prompt(self, task: str) -> str:
+        return (
+            f"Task:\n{task}\n\n"
+            "Start with list_files if needed, then read relevant .py files."
+        )
+
+    def _run_loop(self) -> str:
+        last_summary = ""
+        for step in range(1, self.config.max_steps + 1):
+            self._log(f"\n--- Step {step}/{self.config.max_steps} ---")
+            raw = self.llm.chat(self.messages, temperature=self.config.temperature)
+
+            try:
+                action_obj = _extract_json(raw)
+            except Exception as e:
+                self._reject(f"Invalid JSON: {e}. Return ONLY one JSON object with a valid action.")
+                continue
+
+            action = action_obj.get("action")
+            if action not in JSON_ACTIONS:
+                self._reject(
+                    f"Invalid action '{action}'. Must be one of {sorted(JSON_ACTIONS)}."
+                )
+                continue
+
+            self._log(f"Action: {action}")
+
+            if action == "list_files":
+                files = self.tools.list_files()
+                self._log(f"  Found {len(files)} file(s)")
+                self.messages.append({"role": "assistant", "content": raw})
+                self.messages.append(
+                    {"role": "user", "content": f"TOOL_RESULT: {json.dumps({'files': files})}"}
+                )
+                continue
+
+            if action == "read_file":
+                path = action_obj.get("path")
+                if not isinstance(path, str):
+                    self._reject('read_file requires {"action":"read_file","path":"..."}')
+                    continue
+                res = self.tools.read_file(path)
+                self._log(f"  Read {path}: {'ok' if res.ok else 'failed'}")
+                self.messages.append({"role": "assistant", "content": raw})
+                self.messages.append(
+                    {
+                        "role": "user",
+                        "content": f"TOOL_RESULT: {json.dumps({'path': path, 'ok': res.ok, 'data': res.data})}",
+                    }
+                )
+                continue
+
+            if action == "write_file":
+                path = action_obj.get("path")
+                content = action_obj.get("content")
+                if not isinstance(path, str) or not isinstance(content, str):
+                    self._reject(
+                        'write_file requires {"action":"write_file","path":"...","content":"..."}'
+                    )
+                    continue
+
+                if not self.config.auto_approve:
+                    print(f"\n=== Proposed write: {path} ({len(content)} chars) ===")
+                    print(content[:600])
+                    yn = input("Approve? [y/N] ").strip().lower()
+                    if yn != "y":
+                        self._reject(f"WRITE_REJECTED for {path}. Try a different approach.")
+                        continue
+
+                res = self.tools.write_file(path, content)
+                self._log(f"  Wrote {path}: {'ok' if res.ok else 'failed'}")
+                self.messages.append({"role": "assistant", "content": raw})
+                self.messages.append(
+                    {
+                        "role": "user",
+                        "content": f"TOOL_RESULT: {json.dumps({'path': path, 'ok': res.ok, 'data': res.data})}",
+                    }
+                )
+                continue
+
+            if action == "run_command":
+                command = action_obj.get("command")
+                if not isinstance(command, str):
+                    self._reject('run_command requires {"action":"run_command","command":"..."}')
+                    continue
+
+                self._log(f"  $ {command}")
+                res = self.tools.run_command(command)
+                self._log(f"  Exit: {'ok' if res.ok else 'failed'}")
+                self.messages.append({"role": "assistant", "content": raw})
+                self.messages.append(
+                    {
+                        "role": "user",
+                        "content": f"TOOL_RESULT: {json.dumps({'command': command, 'ok': res.ok, 'data': res.data})}",
+                    }
+                )
+                continue
+
+            if action == "final":
+                msg = action_obj.get("message", "")
+                if not isinstance(msg, str):
+                    msg = str(msg)
+                last_summary = msg
+                self.messages.append({"role": "assistant", "content": raw})
+                self._log(f"\nDone: {msg}")
+                return msg
+
+        summary = last_summary or "Stopped: reached max_steps without final response."
+        self.messages.append({"role": "assistant", "content": json.dumps({"action": "final", "message": summary})})
+        return summary
+
+    def run(self, task: str) -> str:
+        self.reset()
+        self.messages.append({"role": "user", "content": self._task_prompt(task)})
+        return self._run_loop()
+
+    def run_repl(self) -> None:
+        self.reset()
+        print("Mini Code Agent — REPL mode")
+        print(f"Root: {self.tools.root}")
+        print("Type /help for commands.\n")
+
+        while True:
+            try:
+                user_input = input("agent> ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print("\nBye.")
+                break
+
+            if not user_input:
+                continue
+
+            lowered = user_input.lower()
+            if lowered in {"/exit", "/quit", "exit", "quit"}:
+                print("Bye.")
+                break
+
+            if lowered == "/help":
+                print(REPL_HELP)
+                continue
+
+            if lowered == "/clear":
+                self.reset()
+                print("Conversation cleared.")
+                continue
+
+            if lowered == "/files":
+                files = self.tools.list_files()
+                if files:
+                    print("\n".join(f"  {f}" for f in files))
+                else:
+                    print("(no files matched)")
+                continue
+
+            print()
+            self.messages.append({"role": "user", "content": self._task_prompt(user_input)})
+            summary = self._run_loop()
+            print(f"\n✓ {summary}\n")
