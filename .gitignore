@@ -2,6 +2,7 @@ __pycache__/
 *.py[cod]
 *.tar.gz
 *.tar.gz.b64
+*.bundle
 .env
 .venv/
 venv/
