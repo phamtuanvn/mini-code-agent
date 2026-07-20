@@ -1,34 +1,37 @@
 #!/usr/bin/env bash
-# Publish mini-code-agent to GitHub (run from repo root)
+# Publish mini-code-agent to GitHub
 #
-# Option A — token in env (Cursor/cloud thường inject sẵn):
-#   bash publish.sh
-#
-# Option B — token inline:
 #   GH_TOKEN=ghp_xxxx bash publish.sh
+#
+# GH_TOKEN must be exported or passed inline — gh uses it automatically.
+# Do NOT run "gh auth login" if GH_TOKEN is already set.
 set -euo pipefail
 
 cd "$(dirname "$0")"
 
-if ! gh auth status &>/dev/null; then
-  if [ -z "${GH_TOKEN:-}" ]; then
-    echo "Not authenticated. Set GH_TOKEN or run: gh auth login"
-    echo "Create token: https://github.com/settings/tokens/new (scope: repo)"
-    exit 1
-  fi
-  # Only login if not already authenticated AND token provided inline
-  echo "$GH_TOKEN" | gh auth login --with-token
+if [ -z "${GH_TOKEN:-}" ] && ! gh auth status &>/dev/null 2>&1; then
+  echo "Not authenticated."
+  echo ""
+  echo "Run with token:"
+  echo "  GH_TOKEN=ghp_xxxx bash publish.sh"
+  echo ""
+  echo "Create token: https://github.com/settings/tokens/new"
+  echo "  Classic token, scope: repo"
+  exit 1
 fi
 
-# If GH_TOKEN is set, gh uses it automatically — no need to call auth login again.
-
 REPO_NAME="${REPO_NAME:-mini-code-agent}"
+USER=$(GH_TOKEN="${GH_TOKEN:-}" gh api user -q .login 2>/dev/null || gh api user -q .login)
 
-if gh repo view "$REPO_NAME" &>/dev/null; then
-  echo "Repo $REPO_NAME already exists, pushing..."
+echo "Publishing as: $USER"
+echo "Repo: $REPO_NAME"
+
+if gh repo view "$USER/$REPO_NAME" &>/dev/null 2>&1; then
+  echo "Repo exists — pushing..."
   git remote remove origin 2>/dev/null || true
-  git remote add origin "https://github.com/$(gh api user -q .login)/${REPO_NAME}.git"
-  git push -u origin HEAD:main
+  git remote add origin "https://github.com/${USER}/${REPO_NAME}.git"
+  git branch -M main 2>/dev/null || git checkout -B main
+  git push -u origin main
 else
   gh repo create "$REPO_NAME" \
     --public \
@@ -39,4 +42,4 @@ else
 fi
 
 echo ""
-echo "Done: https://github.com/$(gh api user -q .login)/${REPO_NAME}"
+echo "Done: https://github.com/${USER}/${REPO_NAME}"
