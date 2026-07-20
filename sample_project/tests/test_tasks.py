@@ -24,9 +24,11 @@ class TestValidators(unittest.TestCase):
     def test_validate_email_rejects_missing_at(self):
         self.assertFalse(validate_email("invalid"))
 
-    def test_validate_email_accepts_simple(self):
-        # BUG in validators.py: this passes but should fail for bad TLD
-        self.assertTrue(validate_email("user@localhost"))
+    def test_validate_email_rejects_no_dot_in_domain(self):
+        self.assertFalse(validate_email("user@localhost"))
+
+    def test_validate_email_accepts_valid(self):
+        self.assertTrue(validate_email("user@example.com"))
 
 
 class TestTaskService(unittest.TestCase):

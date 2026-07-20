@@ -7,8 +7,10 @@ def validate_email(email: str) -> bool:
     """Return True if email looks valid."""
     if not email or "@" not in email:
         return False
-    # BUG: accepts invalid emails like "a@b" — missing TLD check
-    pattern = r"^[^@]+@[^@]+$"
+    local, _, domain = email.partition("@")
+    if not local or not domain or "." not in domain:
+        return False
+    pattern = r"^[^@]+@[^@]+\.[^@]+$"
     return re.match(pattern, email) is not None
 
 

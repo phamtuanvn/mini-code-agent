@@ -52,6 +52,6 @@ Fix stats() in services/task_service.py to count from in-memory tasks, run pytho
 
 ## Known bugs (for agent to fix)
 
-1. `validators.py` — email accepts `user@localhost` (no TLD)
+1. `validators.py` — email must have a dot in domain (e.g. reject `user@localhost`)
 2. `helpers.py` — `parse_date` uses `%m-%d-%Y` instead of `%Y-%m-%d`
 3. `task_service.py` — `stats()` reloads from disk, can be stale

@@ -179,6 +179,12 @@ class MiniCodeAgent:
                 self._log(f"  $ {command}")
                 res = self.tools.run_command(command)
                 self._log(f"  Exit: {'ok' if res.ok else 'failed'}")
+                if not res.ok and self.config.verbose:
+                    preview = res.data.strip()
+                    if len(preview) > 1200:
+                        preview = preview[:1200] + "\n...[truncated]"
+                    if preview:
+                        self._log(f"  Output:\n{preview}")
                 self.messages.append({"role": "assistant", "content": raw})
                 self.messages.append(
                     {
