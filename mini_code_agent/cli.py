@@ -38,6 +38,12 @@ def main() -> int:
         help="Interactive REPL mode (default when --task is not set).",
     )
     parser.add_argument("--command-timeout", type=int, default=60, help="Shell command timeout (s).")
+    parser.add_argument(
+        "--python-cmd",
+        type=str,
+        default=sys.executable,
+        help="Python executable for run_command (default: current interpreter).",
+    )
     args = parser.parse_args()
 
     auto = args.auto_approve.strip().lower() in {"1", "true", "yes", "y"}
@@ -61,10 +67,12 @@ def main() -> int:
             max_steps=args.max_steps,
             temperature=args.temperature,
             auto_approve=auto,
+            python_cmd=args.python_cmd,
         ),
     )
 
-    print(f"Model: {args.model} | Root: {root} | Max steps/task: {args.max_steps}")
+    print(f"Model: {args.model} | Root: {root} | Python: {args.python_cmd}")
+    print(f"Max steps/task: {args.max_steps}")
 
     if args.task:
         result = agent.run(args.task)

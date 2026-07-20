@@ -27,6 +27,7 @@ class AgentConfig:
     temperature: float = 0.2
     auto_approve: bool = True
     verbose: bool = True
+    python_cmd: str = "python3"
 
 
 def _extract_json(s: str) -> Dict[str, Any]:
@@ -47,6 +48,10 @@ def _extract_json(s: str) -> Dict[str, Any]:
     return json.loads(text[start : end + 1])
 
 
+def _quote_cmd(path: str) -> str:
+    return f'"{path}"' if " " in path else path
+
+
 class MiniCodeAgent:
     def __init__(self, llm: OllamaClient, tools: AgentTools, config: AgentConfig | None = None):
         self.llm = llm
@@ -54,13 +59,14 @@ class MiniCodeAgent:
         self.config = config or AgentConfig()
         self.messages: List[Dict[str, str]] = []
 
+        py = _quote_cmd(self.config.python_cmd)
         self.system_prompt = (
             "You are a local coding agent for a small Python codebase (<10 files).\n"
             "Respond with ONE JSON object per turn. Valid actions:\n\n"
             '1) {"action":"list_files"}\n'
             '2) {"action":"read_file","path":"relative/path.py"}\n'
             '3) {"action":"write_file","path":"relative/path.py","content":"FULL FILE CONTENT"}\n'
-            '4) {"action":"run_command","command":"python3 -m pytest -q"}\n'
+            f'4) {{"action":"run_command","command":"{py} -m pytest -q"}}\n'
             '5) {"action":"final","message":"summary of what you did"}\n\n'
             "Workflow:\n"
             "- list_files -> read relevant files -> write_file -> run_command to verify\n"
@@ -69,8 +75,9 @@ class MiniCodeAgent:
             "Rules:\n"
             "- Output valid JSON ONLY (no markdown, no extra text)\n"
             "- write_file must contain the COMPLETE new file content\n"
-            "- run_command runs in the project root; use python3, pytest, ruff, etc.\n"
-            "- Prefer small, focused commands (e.g. python3 main.py, python3 -m pytest -q)\n"
+            f"- run_command runs in the project root; ALWAYS use this Python command: {py}\n"
+            f"- Do NOT use python3 unless it matches {py}\n"
+            f"- Examples: {py} main.py, {py} -m unittest tests/test_tasks.py -q\n"
         )
 
     def _log(self, msg: str) -> None:
