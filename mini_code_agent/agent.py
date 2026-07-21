@@ -45,8 +45,8 @@ class AgentConfig:
         return self._auto_ask_budget()
 
     def _auto_ask_budget(self) -> int:
-        # ~3 chars/token for code; use ~50% of ctx for codebase snapshot.
-        return max(4000, int(self.num_ctx * 3 * 0.5))
+        # ~3 chars/token for code; use ~35% of ctx for codebase (safer on 16GB RAM).
+        return max(4000, int(self.num_ctx * 3 * 0.35))
 
 
 def _extract_json(s: str) -> Dict[str, Any]:
@@ -142,6 +142,7 @@ class MiniCodeAgent:
         )
         bundled = self._pack_codebase()
         self._log(f"  Packed ~{len(bundled)} chars from visible files")
+        self._log("  Calling Ollama (streaming — wait for first tokens; CPU may take 1–5 min)...")
         messages = [
             {"role": "system", "content": self._build_system_prompt()},
             {
@@ -155,7 +156,8 @@ class MiniCodeAgent:
         ]
         # Keep short history for follow-ups in REPL
         self.messages = list(messages)
-        answer = self.llm.chat(messages, temperature=self.config.temperature)
+        print()  # separate stream from logs
+        answer = self.llm.chat(messages, temperature=self.config.temperature, stream=True)
         self.messages.append({"role": "assistant", "content": answer})
         return answer.strip()
 
