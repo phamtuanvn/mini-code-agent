@@ -77,7 +77,7 @@ def main() -> int:
 
     llm = OllamaClient(
         model=args.model,
-        timeout_s=600,
+        timeout_s=1800,
         config=OllamaConfig(base_url=args.ollama_base_url, num_ctx=args.num_ctx),
     )
 

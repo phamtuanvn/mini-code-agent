@@ -32,6 +32,9 @@ class AgentConfig:
     verbose: bool = True
     python_cmd: str = "python3"
     ask_mode: bool = False
+    # Ask mode packs files into ONE prompt (avoids multi-step tool loop).
+    ask_max_files: int = 20
+    ask_max_chars: int = 60000
 
 
 def _extract_json(s: str) -> Dict[str, Any]:
@@ -70,18 +73,11 @@ class MiniCodeAgent:
     def _build_system_prompt(self) -> str:
         if self.config.ask_mode:
             return (
-                "You are a local code EXPLAINER (read-only ask mode).\n"
-                "You may ONLY inspect and explain code. You MUST NOT modify anything.\n"
-                "Respond with ONE JSON object per turn. Valid actions:\n\n"
-                '1) {"action":"list_files"}\n'
-                '2) {"action":"read_file","path":"relative/path.py"}\n'
-                '3) {"action":"final","message":"your explanation"}\n\n'
-                "Workflow:\n"
-                "- list_files -> read relevant files -> final with a clear explanation\n"
-                "- Do NOT invent write_file or run_command (they are disabled)\n\n"
-                "Rules:\n"
-                "- Output valid JSON ONLY (no markdown, no extra text)\n"
-                "- In final.message, explain structure, purpose, and how pieces connect\n"
+                "You are a local code explainer (read-only).\n"
+                "The user message already contains the relevant source files.\n"
+                "Answer in clear prose (Vietnamese or English matching the question).\n"
+                "Do NOT call tools. Do NOT output JSON. Do NOT propose file edits unless asked.\n"
+                "Be concrete: name files, functions, and how they connect.\n"
             )
 
         py = _quote_cmd(self.config.python_cmd)
@@ -104,6 +100,48 @@ class MiniCodeAgent:
             f"- Do NOT use python3 unless it matches {py}\n"
             f"- Examples: {py} main.py, {py} -m unittest tests/test_tasks.py -q\n"
         )
+
+    def _pack_codebase(self) -> str:
+        files = self.tools.list_files()[: self.config.ask_max_files]
+        parts: List[str] = [f"Visible files ({len(files)}): {', '.join(files)}", ""]
+        used = 0
+        for path in files:
+            res = self.tools.read_file(path)
+            if not res.ok:
+                parts.append(f"### {path}\n(error: {res.data})\n")
+                continue
+            body = res.data
+            remaining = self.config.ask_max_chars - used
+            if remaining <= 0:
+                parts.append(f"### {path}\n...(omitted: context budget)\n")
+                break
+            if len(body) > remaining:
+                body = body[:remaining] + "\n...(truncated)\n"
+            parts.append(f"### {path}\n```\n{body}\n```\n")
+            used += len(body)
+        return "\n".join(parts)
+
+    def _ask_once(self, question: str) -> str:
+        """One Ollama call with codebase packed — no multi-step tool loop."""
+        self._log("Ask mode: packing files into one prompt (no tool steps)...")
+        bundled = self._pack_codebase()
+        self._log(f"  Packed ~{len(bundled)} chars from visible files")
+        messages = [
+            {"role": "system", "content": self._build_system_prompt()},
+            {
+                "role": "user",
+                "content": (
+                    f"Question:\n{question}\n\n"
+                    f"Codebase snapshot:\n{bundled}\n\n"
+                    "Explain based on the snapshot above."
+                ),
+            },
+        ]
+        # Keep short history for follow-ups in REPL
+        self.messages = list(messages)
+        answer = self.llm.chat(messages, temperature=self.config.temperature)
+        self.messages.append({"role": "assistant", "content": answer})
+        return answer.strip()
 
     def set_ask_mode(self, enabled: bool) -> None:
         self.config.ask_mode = enabled
@@ -264,12 +302,14 @@ class MiniCodeAgent:
 
     def run(self, task: str) -> str:
         self.reset()
+        if self.config.ask_mode:
+            return self._ask_once(task)
         self.messages.append({"role": "user", "content": self._task_prompt(task)})
         return self._run_loop()
 
     def run_repl(self) -> None:
         self.reset()
-        mode = "ASK (read-only)" if self.config.ask_mode else "EDIT"
+        mode = "ASK (one-shot explain)" if self.config.ask_mode else "EDIT (multi-step tools)"
         print(f"Mini Code Agent — REPL mode [{mode}]")
         print(f"Root: {self.tools.root}")
         print("Type /help for commands.\n")
@@ -295,12 +335,13 @@ class MiniCodeAgent:
 
             if lowered == "/ask":
                 self.set_ask_mode(True)
-                print("Switched to ASK mode (read-only).")
+                print("Switched to ASK mode (one Ollama call, files preloaded).")
                 continue
 
             if lowered == "/edit":
                 self.set_ask_mode(False)
-                print("Switched to EDIT mode (write + run enabled).")
+                self.reset()
+                print("Switched to EDIT mode (multi-step write + run).")
                 continue
 
             if lowered == "/clear":
@@ -317,6 +358,9 @@ class MiniCodeAgent:
                 continue
 
             print()
-            self.messages.append({"role": "user", "content": self._task_prompt(user_input)})
-            summary = self._run_loop()
+            if self.config.ask_mode:
+                summary = self._ask_once(user_input)
+            else:
+                self.messages.append({"role": "user", "content": self._task_prompt(user_input)})
+                summary = self._run_loop()
             print(f"\n✓ {summary}\n")

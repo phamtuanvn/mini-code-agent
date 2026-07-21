@@ -95,7 +95,8 @@ Trong REPL có thể chuyển mode:
 | `/ask` | Read-only (tắt write + run) |
 | `/edit` | Cho phép sửa file + chạy lệnh |
 
-Ask mode **khóa cứng** `write_file` và `run_command` — dù model gọi cũng bị từ chối.
+Ask mode **packs all visible files into ONE prompt** → one Ollama call (no list/read loop).
+`write_file` / `run_command` are disabled.
 
 ## Bỏ file không quan trọng (nhẹ context)
 
