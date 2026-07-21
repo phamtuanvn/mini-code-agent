@@ -15,12 +15,12 @@ REPL_HELP = """
 Commands:
   /help     Show this help
   /files    List project files
-  /ask      Switch to ask mode (read-only explain)
-  /edit     Switch to edit mode (can write + run)
+  /ask      ASK mode: one-shot explain (files preloaded, no tool steps)
+  /edit     EDIT mode: multi-step write + run
   /clear    Reset conversation history
   /exit     Quit (also: exit, quit, Ctrl+C)
 
-Anything else is sent to the agent as a task.
+Anything else is sent to the agent as a task/question.
 """
 
 
