@@ -78,11 +78,66 @@ Task → list_files → read_file → write_file → run_command → (fail?) →
 | `run_command` | Chạy shell trong project root |
 | `final` | Kết thúc task, trả summary |
 
+## Ask mode (chỉ xem / giải thích, không sửa)
+
+```bash
+python -m mini_code_agent.cli --root ./sample_project --ask --model qwen2.5-coder:14b
+```
+
+```
+agent> Giải thích cấu trúc project và flow từ main.py
+```
+
+Trong REPL có thể chuyển mode:
+
+| Command | Việc |
+|---|---|
+| `/ask` | Read-only (tắt write + run) |
+| `/edit` | Cho phép sửa file + chạy lệnh |
+
+Ask mode **khóa cứng** `write_file` và `run_command` — dù model gọi cũng bị từ chối.
+
+## Bỏ file không quan trọng (nhẹ context)
+
+Mặc định agent **chỉ thấy `*.py`**, và **ignore**:
+`data/`, `__pycache__/`, `.venv/`, `.git/`, `*.log`, ...
+
+Thêm ignore:
+1. File **`.agentignore`** trong project (giống `.gitignore`)
+2. Hoặc `.gitignore` (tự đọc)
+3. Flag `--ignore`
+4. Flag `--git-tracked-only` (chỉ file git đang track)
+
+```bash
+# Chỉ .py, bỏ data + untracked junk
+python -m mini_code_agent.cli --root ./myrepo --git-tracked-only
+
+# Thêm pattern ignore
+python -m mini_code_agent.cli --root ./myrepo --ignore "data/**,*.json,tmp/**"
+
+# Chỉ một số thư mục code
+python -m mini_code_agent.cli --root ./myrepo --allowed-glob "src/**/*.py"
+```
+
+Ví dụ `.agentignore`:
+
+```
+data/
+*.log
+tmp/
+.cache/
+```
+
+Trong REPL: `/files` để xem agent đang thấy những file nào.
+
 ## Flags
 
 | Flag | Default | Mô tả |
 |---|---|---|
 | `--model` | `qwen2.5-coder:14b` | Model Ollama |
+| `--allowed-glob` | `**/*.py` | Chỉ file khớp glob |
+| `--ignore` | (empty) | Pattern bỏ qua, cách nhau bởi `,` |
+| `--git-tracked-only` | off | Chỉ file git đã track |
 | `--max-steps` | `25` | Số vòng loop tối đa mỗi task |
 | `--auto-approve` | `true` | Tự ghi file |
 | `--task` | (empty) | One-shot task; không set = REPL |
@@ -94,3 +149,4 @@ Task → list_files → read_file → write_file → run_command → (fail?) →
 - REPL giữ lịch sử chat giữa các task — agent nhớ context trước đó.
 - CPU inference chậm (~2-8 tok/s với 14B). Mỗi step ~30s–2 phút.
 - Nên có git để rollback: `git checkout .`
+- File ghi ra luôn dùng **LF** (tránh `^M` / CRLF trên Windows).

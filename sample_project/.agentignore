@@ -1,0 +1,7 @@
+# Ignore patterns for mini_code_agent (one per line)
+# Also reads .gitignore automatically.
+
+data/
+*.log
+tmp/
+.cache/

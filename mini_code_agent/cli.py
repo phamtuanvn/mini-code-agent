@@ -20,7 +20,23 @@ def main() -> int:
         default="qwen2.5-coder:14b",
         help="Ollama model (default: qwen2.5-coder:14b for 32GB RAM).",
     )
-    parser.add_argument("--allowed-glob", type=str, default="**/*.py", help="Editable file pattern.")
+    parser.add_argument(
+        "--allowed-glob",
+        type=str,
+        default="**/*.py",
+        help="Only include files matching this glob (default: **/*.py).",
+    )
+    parser.add_argument(
+        "--ignore",
+        type=str,
+        default="",
+        help="Extra ignore patterns, comma-separated (e.g. data/**,*.json,tmp/**).",
+    )
+    parser.add_argument(
+        "--git-tracked-only",
+        action="store_true",
+        help="Only list/read files tracked by git (skip untracked junk).",
+    )
     parser.add_argument("--ollama-base-url", type=str, default="http://localhost:11434")
     parser.add_argument("--num-ctx", type=int, default=16384, help="Ollama context window.")
     parser.add_argument("--max-steps", type=int, default=25, help="Max agent loop steps per task.")
@@ -37,6 +53,11 @@ def main() -> int:
         action="store_true",
         help="Interactive REPL mode (default when --task is not set).",
     )
+    parser.add_argument(
+        "--ask",
+        action="store_true",
+        help="Read-only ask mode: explain codebase, no write_file / run_command.",
+    )
     parser.add_argument("--command-timeout", type=int, default=60, help="Shell command timeout (s).")
     parser.add_argument(
         "--python-cmd",
@@ -47,6 +68,7 @@ def main() -> int:
     args = parser.parse_args()
 
     auto = args.auto_approve.strip().lower() in {"1", "true", "yes", "y"}
+    extra_ignore = [p.strip() for p in args.ignore.split(",") if p.strip()]
 
     root = os.path.abspath(args.root)
     if not os.path.isdir(root):
@@ -59,7 +81,13 @@ def main() -> int:
         config=OllamaConfig(base_url=args.ollama_base_url, num_ctx=args.num_ctx),
     )
 
-    tools = AgentTools(root=root, allowed_glob=args.allowed_glob, command_timeout_s=args.command_timeout)
+    tools = AgentTools(
+        root=root,
+        allowed_glob=args.allowed_glob,
+        ignore_patterns=extra_ignore,
+        git_tracked_only=args.git_tracked_only,
+        command_timeout_s=args.command_timeout,
+    )
     agent = MiniCodeAgent(
         llm=llm,
         tools=tools,
@@ -68,11 +96,18 @@ def main() -> int:
             temperature=args.temperature,
             auto_approve=auto,
             python_cmd=args.python_cmd,
+            ask_mode=args.ask,
         ),
     )
 
-    print(f"Model: {args.model} | Root: {root} | Python: {args.python_cmd}")
-    print(f"Max steps/task: {args.max_steps}")
+    files = tools.list_files()
+    mode = "ASK (read-only)" if args.ask else "EDIT"
+    print(f"Model: {args.model} | Root: {root} | Mode: {mode}")
+    print(f"Python: {args.python_cmd} | Max steps/task: {args.max_steps} | Visible files: {len(files)}")
+    if args.git_tracked_only:
+        print("Filter: git-tracked only")
+    if extra_ignore:
+        print(f"Extra ignore: {extra_ignore}")
 
     if args.task:
         result = agent.run(args.task)

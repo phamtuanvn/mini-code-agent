@@ -2,18 +2,21 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Set
 
 from mini_code_agent.llm_client import OllamaClient
 from mini_code_agent.tools import AgentTools
 
 
-JSON_ACTIONS = {"list_files", "read_file", "write_file", "run_command", "final"}
+ALL_ACTIONS = {"list_files", "read_file", "write_file", "run_command", "final"}
+ASK_ACTIONS = {"list_files", "read_file", "final"}
 
 REPL_HELP = """
 Commands:
   /help     Show this help
   /files    List project files
+  /ask      Switch to ask mode (read-only explain)
+  /edit     Switch to edit mode (can write + run)
   /clear    Reset conversation history
   /exit     Quit (also: exit, quit, Ctrl+C)
 
@@ -21,13 +24,14 @@ Anything else is sent to the agent as a task.
 """
 
 
-@dataclass(frozen=True)
+@dataclass
 class AgentConfig:
     max_steps: int = 25
     temperature: float = 0.2
     auto_approve: bool = True
     verbose: bool = True
     python_cmd: str = "python3"
+    ask_mode: bool = False
 
 
 def _extract_json(s: str) -> Dict[str, Any]:
@@ -58,9 +62,30 @@ class MiniCodeAgent:
         self.tools = tools
         self.config = config or AgentConfig()
         self.messages: List[Dict[str, str]] = []
+        self.system_prompt = self._build_system_prompt()
+
+    def _allowed_actions(self) -> Set[str]:
+        return ASK_ACTIONS if self.config.ask_mode else ALL_ACTIONS
+
+    def _build_system_prompt(self) -> str:
+        if self.config.ask_mode:
+            return (
+                "You are a local code EXPLAINER (read-only ask mode).\n"
+                "You may ONLY inspect and explain code. You MUST NOT modify anything.\n"
+                "Respond with ONE JSON object per turn. Valid actions:\n\n"
+                '1) {"action":"list_files"}\n'
+                '2) {"action":"read_file","path":"relative/path.py"}\n'
+                '3) {"action":"final","message":"your explanation"}\n\n'
+                "Workflow:\n"
+                "- list_files -> read relevant files -> final with a clear explanation\n"
+                "- Do NOT invent write_file or run_command (they are disabled)\n\n"
+                "Rules:\n"
+                "- Output valid JSON ONLY (no markdown, no extra text)\n"
+                "- In final.message, explain structure, purpose, and how pieces connect\n"
+            )
 
         py = _quote_cmd(self.config.python_cmd)
-        self.system_prompt = (
+        return (
             "You are a local coding agent for a small Python codebase (<10 files).\n"
             "Respond with ONE JSON object per turn. Valid actions:\n\n"
             '1) {"action":"list_files"}\n'
@@ -80,6 +105,15 @@ class MiniCodeAgent:
             f"- Examples: {py} main.py, {py} -m unittest tests/test_tasks.py -q\n"
         )
 
+    def set_ask_mode(self, enabled: bool) -> None:
+        self.config.ask_mode = enabled
+        self.system_prompt = self._build_system_prompt()
+        # Keep history but refresh system prompt at front
+        if self.messages and self.messages[0].get("role") == "system":
+            self.messages[0] = {"role": "system", "content": self.system_prompt}
+        else:
+            self.messages.insert(0, {"role": "system", "content": self.system_prompt})
+
     def _log(self, msg: str) -> None:
         if self.config.verbose:
             print(msg)
@@ -88,15 +122,23 @@ class MiniCodeAgent:
         self.messages.append({"role": "user", "content": content})
 
     def reset(self) -> None:
+        self.system_prompt = self._build_system_prompt()
         self.messages = [{"role": "system", "content": self.system_prompt}]
 
     def _task_prompt(self, task: str) -> str:
+        if self.config.ask_mode:
+            return (
+                f"Question / explain request:\n{task}\n\n"
+                "Read-only mode: list/read files as needed, then final with the explanation. "
+                "Do not modify any files."
+            )
         return (
             f"Task:\n{task}\n\n"
             "Start with list_files if needed, then read relevant .py files."
         )
 
     def _run_loop(self) -> str:
+        allowed = self._allowed_actions()
         last_summary = ""
         for step in range(1, self.config.max_steps + 1):
             self._log(f"\n--- Step {step}/{self.config.max_steps} ---")
@@ -109,9 +151,15 @@ class MiniCodeAgent:
                 continue
 
             action = action_obj.get("action")
-            if action not in JSON_ACTIONS:
+            if action not in allowed:
                 self._reject(
-                    f"Invalid action '{action}'. Must be one of {sorted(JSON_ACTIONS)}."
+                    f"Action '{action}' is not allowed. "
+                    f"Allowed: {sorted(allowed)}. "
+                    + (
+                        "Ask mode is read-only (no write_file / run_command)."
+                        if self.config.ask_mode
+                        else ""
+                    )
                 )
                 continue
 
@@ -143,6 +191,10 @@ class MiniCodeAgent:
                 continue
 
             if action == "write_file":
+                # Hard block even if prompt is bypassed
+                if self.config.ask_mode:
+                    self._reject("ASK MODE: write_file is disabled. Use final to explain only.")
+                    continue
                 path = action_obj.get("path")
                 content = action_obj.get("content")
                 if not isinstance(path, str) or not isinstance(content, str):
@@ -171,6 +223,9 @@ class MiniCodeAgent:
                 continue
 
             if action == "run_command":
+                if self.config.ask_mode:
+                    self._reject("ASK MODE: run_command is disabled. Use final to explain only.")
+                    continue
                 command = action_obj.get("command")
                 if not isinstance(command, str):
                     self._reject('run_command requires {"action":"run_command","command":"..."}')
@@ -214,7 +269,8 @@ class MiniCodeAgent:
 
     def run_repl(self) -> None:
         self.reset()
-        print("Mini Code Agent — REPL mode")
+        mode = "ASK (read-only)" if self.config.ask_mode else "EDIT"
+        print(f"Mini Code Agent — REPL mode [{mode}]")
         print(f"Root: {self.tools.root}")
         print("Type /help for commands.\n")
 
@@ -235,6 +291,16 @@ class MiniCodeAgent:
 
             if lowered == "/help":
                 print(REPL_HELP)
+                continue
+
+            if lowered == "/ask":
+                self.set_ask_mode(True)
+                print("Switched to ASK mode (read-only).")
+                continue
+
+            if lowered == "/edit":
+                self.set_ask_mode(False)
+                print("Switched to EDIT mode (write + run enabled).")
                 continue
 
             if lowered == "/clear":
