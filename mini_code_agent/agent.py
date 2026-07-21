@@ -34,7 +34,19 @@ class AgentConfig:
     ask_mode: bool = False
     # Ask mode packs files into ONE prompt (avoids multi-step tool loop).
     ask_max_files: int = 20
-    ask_max_chars: int = 60000
+    ask_max_chars: int = 0  # 0 = auto from num_ctx
+    num_ctx: int = 16384
+
+    def effective_ask_max_chars(self) -> int:
+        """Cap packed chars so prompt fits num_ctx (leave room for reply)."""
+        if self.ask_max_chars > 0:
+            auto = self._auto_ask_budget()
+            return min(self.ask_max_chars, auto)
+        return self._auto_ask_budget()
+
+    def _auto_ask_budget(self) -> int:
+        # ~3 chars/token for code; use ~50% of ctx for codebase snapshot.
+        return max(4000, int(self.num_ctx * 3 * 0.5))
 
 
 def _extract_json(s: str) -> Dict[str, Any]:
@@ -102,6 +114,7 @@ class MiniCodeAgent:
         )
 
     def _pack_codebase(self) -> str:
+        budget = self.config.effective_ask_max_chars()
         files = self.tools.list_files()[: self.config.ask_max_files]
         parts: List[str] = [f"Visible files ({len(files)}): {', '.join(files)}", ""]
         used = 0
@@ -111,7 +124,7 @@ class MiniCodeAgent:
                 parts.append(f"### {path}\n(error: {res.data})\n")
                 continue
             body = res.data
-            remaining = self.config.ask_max_chars - used
+            remaining = budget - used
             if remaining <= 0:
                 parts.append(f"### {path}\n...(omitted: context budget)\n")
                 break
@@ -123,7 +136,10 @@ class MiniCodeAgent:
 
     def _ask_once(self, question: str) -> str:
         """One Ollama call with codebase packed — no multi-step tool loop."""
-        self._log("Ask mode: packing files into one prompt (no tool steps)...")
+        budget = self.config.effective_ask_max_chars()
+        self._log(
+            f"Ask mode: packing files (budget {budget} chars for num_ctx={self.config.num_ctx})..."
+        )
         bundled = self._pack_codebase()
         self._log(f"  Packed ~{len(bundled)} chars from visible files")
         messages = [

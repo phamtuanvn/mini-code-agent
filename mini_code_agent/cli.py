@@ -58,6 +58,12 @@ def main() -> int:
         action="store_true",
         help="Read-only ask mode: explain codebase, no write_file / run_command.",
     )
+    parser.add_argument(
+        "--ask-max-chars",
+        type=int,
+        default=0,
+        help="Max chars to pack in ask mode (0=auto from num_ctx).",
+    )
     parser.add_argument("--command-timeout", type=int, default=60, help="Shell command timeout (s).")
     parser.add_argument(
         "--python-cmd",
@@ -88,22 +94,22 @@ def main() -> int:
         git_tracked_only=args.git_tracked_only,
         command_timeout_s=args.command_timeout,
     )
-    agent = MiniCodeAgent(
-        llm=llm,
-        tools=tools,
-        config=AgentConfig(
-            max_steps=args.max_steps,
-            temperature=args.temperature,
-            auto_approve=auto,
-            python_cmd=args.python_cmd,
-            ask_mode=args.ask,
-        ),
+    agent_cfg = AgentConfig(
+        max_steps=args.max_steps,
+        temperature=args.temperature,
+        auto_approve=auto,
+        python_cmd=args.python_cmd,
+        ask_mode=args.ask,
+        ask_max_chars=args.ask_max_chars,
+        num_ctx=args.num_ctx,
     )
+    agent = MiniCodeAgent(llm=llm, tools=tools, config=agent_cfg)
 
     files = tools.list_files()
     mode = "ASK (read-only)" if args.ask else "EDIT"
     print(f"Model: {args.model} | Root: {root} | Mode: {mode}")
     print(f"Python: {args.python_cmd} | Max steps/task: {args.max_steps} | Visible files: {len(files)}")
+    print(f"num_ctx: {args.num_ctx} | ask pack budget: {agent_cfg.effective_ask_max_chars()} chars")
     if args.git_tracked_only:
         print("Filter: git-tracked only")
     if extra_ignore:
